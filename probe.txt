@@ -1,0 +1,42 @@
+checked_at=2026-12-31T15:59:25Z
+tunnel=https://homework-toys-mas-snow.trycloudflare.com
+host=homework-toys-mas-snow.trycloudflare.com
+doh=https://cloudflare-dns.com/dns-query?name=homework-toys-mas-snow.trycloudflare.com&type=A resp={"Status":3,"TC":false,"RD":true,"RA":true,"AD":false,"CD":false,"Question":[{"name":"homework-toys-mas-snow.trycloudflare.com","type":1}],"Authority":[{"name":"trycloudflare.com","type":6,"TTL":60,"data":"kevin.ns.cloudflare.com. dns.cloudflare.com. 2424218464 10000 2400 604800 60"}]}
+doh=https://dns.google/resolve?name=homework-toys-mas-snow.trycloudflare.com&type=A resp={"Status":3,"TC":false,"RD":true,"RA":true,"AD":false,"CD":false,"Question":[{"name":"homework-toys-mas-snow.trycloudflare.com.","type":1}],"Authority":[{"name":"trycloudflare.com.","type":6,"TTL":60,"data":"kevin.ns.cloudflare.com. dns.cloudflare.com. 2424218464 10000 2400 604800 60"}],"Comment":"R
+pinned_ip=
+public_ready=yes after 3s
+curl: (28) Operation timed out after 6001 milliseconds with 0 bytes received
+debug_public http=200 size=0 total=6.001600s
+debug_public_bytes=MISSING
+debug_public_sample=
+local_room_response={"room":"df0017d71f","token":"7b0314a71c77356aa10d6716c06dde6b","memberId":"aa8edebd"}
+curl: (28) Operation timed out after 10002 milliseconds with 223 bytes received
+local_http=200 local_size=223 local_total=10.002781s
+local_curl_exit=28 local_bytes=223
+local_sample=data: {"name":"اتاق موسیقی","hostOnly":false,"serverTime":1798732773822,"tracks":[],"current":null,"playing":false,"position":0,"startAt":0,"members":[{"id":"aa8edebd","name":"ci-probe","host":true,"can":true}]}  
+public_room_response={"room":"901ffa0269","token":"6ca51859caa4f68c758d9ac8ae167935","memberId":"8bd884ea"}
+curl: (28) Operation timed out after 10002 milliseconds with 0 bytes received
+public_http=200 public_size=0 public_total=10.002383s
+public_curl_exit=28 public_bytes=MISSING
+public_sample=
+== cf.log tail ==
+2026-12-31T15:59:31Z INF +--------------------------------------------------------------------------------------+
+2026-12-31T15:59:31Z INF |  COMPONENT         TARGET                     STATUS  DETAILS                        |
+2026-12-31T15:59:31Z INF |  DNS Resolution    region1.v2.argotunnel.com  PASS    DNS Resolved successfully      |
+2026-12-31T15:59:31Z INF |  DNS Resolution    region2.v2.argotunnel.com  PASS    DNS Resolved successfully      |
+2026-12-31T15:59:31Z INF |  UDP Connectivity  region1.v2.argotunnel.com  PASS    QUIC connection successful     |
+2026-12-31T15:59:31Z INF |  UDP Connectivity  region2.v2.argotunnel.com  PASS    QUIC connection successful     |
+2026-12-31T15:59:31Z INF |  TCP Connectivity  region1.v2.argotunnel.com  PASS    HTTP/2 connection successful   |
+2026-12-31T15:59:31Z INF |  TCP Connectivity  region2.v2.argotunnel.com  PASS    HTTP/2 connection successful   |
+2026-12-31T15:59:31Z INF |  Cloudflare API    api.cloudflare.com:443     PASS    API is reachable               |
+2026-12-31T15:59:31Z INF |                                                                                      |
+2026-12-31T15:59:31Z INF |  SUMMARY: Environment is healthy. cloudflared will use 'http2' as primary protocol.  |
+2026-12-31T15:59:31Z INF +--------------------------------------------------------------------------------------+
+2026-12-31T15:59:31Z INF precheck component="DNS Resolution" details="DNS Resolved successfully" run_id=173a436e-ca9f-4aa8-9e6b-d0cf1fe5a893 status=pass target=region1.v2.argotunnel.com
+2026-12-31T15:59:31Z INF precheck component="DNS Resolution" details="DNS Resolved successfully" run_id=173a436e-ca9f-4aa8-9e6b-d0cf1fe5a893 status=pass target=region2.v2.argotunnel.com
+2026-12-31T15:59:31Z INF precheck component="UDP Connectivity" details="QUIC connection successful" run_id=173a436e-ca9f-4aa8-9e6b-d0cf1fe5a893 status=pass target=region1.v2.argotunnel.com
+2026-12-31T15:59:31Z INF precheck component="UDP Connectivity" details="QUIC connection successful" run_id=173a436e-ca9f-4aa8-9e6b-d0cf1fe5a893 status=pass target=region2.v2.argotunnel.com
+2026-12-31T15:59:31Z INF precheck component="TCP Connectivity" details="HTTP/2 connection successful" run_id=173a436e-ca9f-4aa8-9e6b-d0cf1fe5a893 status=pass target=region1.v2.argotunnel.com
+2026-12-31T15:59:31Z INF precheck component="TCP Connectivity" details="HTTP/2 connection successful" run_id=173a436e-ca9f-4aa8-9e6b-d0cf1fe5a893 status=pass target=region2.v2.argotunnel.com
+2026-12-31T15:59:31Z INF precheck component="Cloudflare API" details="API is reachable" run_id=173a436e-ca9f-4aa8-9e6b-d0cf1fe5a893 status=pass target=api.cloudflare.com:443
+2026-12-31T15:59:31Z INF precheck complete hard_fail=false run_id=173a436e-ca9f-4aa8-9e6b-d0cf1fe5a893 suggested_protocol=http2
