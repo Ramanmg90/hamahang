@@ -1,0 +1,82 @@
+name: diag-tunnel
+
+on:
+  workflow_dispatch:
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: تشخیص: سرور SSE سالم + هم‌آهنگ
+        run: |
+          set +e
+          # سرور مینیمال و شناخته‌شده‌ی SSE روی 3000
+          cat > sse-good.js <<'EOF'
+          const http = require('http');
+          http.createServer((req, res) => {
+            if (req.url.startsWith('/sse')) {
+              res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
+              res.write(': connected\n\n');
+              let n = 0;
+              const t = setInterval(() => {
+                res.write(`data: ${n++} ${'x'.repeat(200)}\n\n`);
+                if (n > 30) { clearInterval(t); try { res.end(); } catch {} }
+              }, 300);
+              req.on('close', () => clearInterval(t));
+            } else { res.end('ok'); }
+          }).listen(3000, '127.0.0.1', () => console.log('good-sse on 3000'));
+          EOF
+          nohup node sse-good.js > good.log 2>&1 &
+
+          # سرور واقعی هم‌آهنگ روی 3001
+          PORT=3001 nohup node server.js > app.log 2>&1 &
+          sleep 2
+          echo "== local sanity =="
+          curl -s -N -m 2 http://127.0.0.1:3000/sse | head -c 120; echo
+          curl -s -m 3 http://127.0.0.1:3001/api/time; echo
+
+          curl -fsSL -o cf https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          chmod +x cf
+
+          nohup ./cf tunnel --protocol http2 --url http://127.0.0.1:3000 --no-autoupdate > cf0.log 2>&1 &
+          nohup ./cf tunnel --protocol http2 --url http://127.0.0.1:3001 --no-autoupdate > cf1.log 2>&1 &
+
+          U0=""; U1=""
+          for i in $(seq 1 90); do
+            [ -z "$U0" ] && U0="$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' cf0.log | head -n1)"
+            [ -z "$U1" ] && U1="$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' cf1.log | head -n1)"
+            [ -n "$U0" ] && [ -n "$U1" ] && break
+            sleep 1
+          done
+          echo "GOOD_URL=$U0"
+          echo "APP_URL=$U1"
+          sleep 4
+
+          probe() {
+            LABEL="$1"; BASE="$2"; P="$3"
+            curl -sS -N -m 8 "$BASE$P" -o "/tmp/$LABEL.out" \
+              -w "$LABEL http=%{http_code} size=%{size_download} ver=%{http_version} start=%{time_starttransfer}\n" || true
+            echo "$LABEL bytes=$(wc -c < /tmp/$LABEL.out 2>/dev/null) sample=$(head -c 220 /tmp/$LABEL.out 2>/dev/null | tr '\n' ' ')"
+          }
+
+          echo "== public probes =="
+          probe good "$U0" /sse
+          probe debug "$U1" /api/debug-sse
+
+          ROOM=$(curl -sS -m 10 -X POST "$U1/api/rooms" -H 'Content-Type: application/json' -d '{"name":"diag"}')
+          echo "app room: $ROOM"
+          RID=$(printf '%s' "$ROOM" | sed -E 's/.*"room":"([^"]+)".*/\1/')
+          TOK=$(printf '%s' "$ROOM" | sed -E 's/.*"token":"([^"]+)".*/\1/')
+          curl -sS -N -m 8 "$U1/api/rooms/$RID/events?token=$TOK" -o /tmp/ev.out -w "events http=%{http_code} size=%{size_download}\n" || true
+          echo "events bytes=$(wc -c < /tmp/ev.out) sample=$(head -c 220 /tmp/ev.out | tr '\n' ' ')"
+
+          echo "== cf0 errors/tail =="; grep -iE 'error|warn|fail|buffer|reset|eof' cf0.log | tail -20; tail -5 cf0.log
+          echo "== cf1 errors/tail =="; grep -iE 'error|warn|fail|buffer|reset|eof' cf1.log | tail -20; tail -5 cf1.log
+          echo "== app log =="; tail -20 app.log
