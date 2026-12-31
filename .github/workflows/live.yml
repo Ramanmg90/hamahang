@@ -2,8 +2,8 @@ name: live-test
 
 # اجرای دستی از تب Actions:
 # سرور هم‌آهنگ روی رانر گیت‌هاب بالا می‌آید، با Cloudflare Tunnel یک لینک HTTPS موقت می‌گیرد،
-# لینک در شاخه‌ی live (فایل url.txt) و یک صفحه‌ی هدایت روی GitHub Pages منتشر می‌شود
-# و تا پایان بازه‌ی زمانی انتخاب‌شده روشن می‌ماند.
+# نتیجه‌ی خودآزمایی SSE و لینک در شاخه‌ی live منتشر می‌شود و یک صفحه‌ی هدایت روی GitHub Pages
+# لینک را برای باز کردن روی گوشی و سیستم‌های دیگر همیشه تازه نگه می‌دارد.
 
 on:
   workflow_dispatch:
@@ -90,21 +90,56 @@ jobs:
             echo "این لینک تا پایان همین اجرا (حدود ${MINUTES} دقیقه) فعال است. برای دریافت لینک تازه، یک Run جدید بزنید."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: انتشار لینک در شاخه‌ی live
+      - name: خودآزمایی SSE (مستقیم و از مسیر تونل)
+        env:
+          TUNNEL_URL: ${{ steps.tunnel.outputs.url }}
+        run: |
+          set +e
+          echo "== local origin =="
+          LROOM=$(curl -fsS -X POST http://127.0.0.1:3000/api/rooms -H 'Content-Type: application/json' -d '{"name":"ci-local"}')
+          echo "$LROOM"
+          LRID=$(printf '%s' "$LROOM" | sed -E 's/.*"room":"([^"]+)".*/\1/')
+          LTOK=$(printf '%s' "$LROOM" | sed -E 's/.*"token":"([^"]+)".*/\1/')
+          curl -s -N --max-time 4 "http://127.0.0.1:3000/api/rooms/${LRID}/events?token=${LTOK}" -o /tmp/sse-local.txt -w "local http=%{http_code} size=%{size_download}\n"
+          echo "PROBE_LOCAL_BYTES=$(wc -c < /tmp/sse-local.txt)"
+
+          echo "== public tunnel =="
+          PROOM=$(curl -fsS -X POST "$TUNNEL_URL/api/rooms" -H 'Content-Type: application/json' -d '{"name":"ci-public"}')
+          echo "$PROOM"
+          PRID=$(printf '%s' "$PROOM" | sed -E 's/.*"room":"([^"]+)".*/\1/')
+          PTOK=$(printf '%s' "$PROOM" | sed -E 's/.*"token":"([^"]+)".*/\1/')
+          curl -s -N --max-time 12 "$TUNNEL_URL/api/rooms/${PRID}/events?token=${PTOK}" -o /tmp/sse-public.txt -w "public http=%{http_code} size=%{size_download}\n"
+          echo "PROBE_PUBLIC_BYTES=$(wc -c < /tmp/sse-public.txt)"
+          echo "--- public sample (first 500 bytes) ---"
+          head -c 500 /tmp/sse-public.txt
+          echo
+          {
+            echo "local_bytes=$(wc -c < /tmp/sse-local.txt)"
+            echo "public_bytes=$(wc -c < /tmp/sse-public.txt)"
+            echo "public_sample=$(head -c 300 /tmp/sse-public.txt | tr '\n' ' ')"
+            echo "checked_at=$(date -u +%FT%TZ)"
+          } > probe.txt
+          cat probe.txt
+          exit 0
+
+      - name: انتشار لینک و نتیجه‌ی خودآزمایی در شاخه‌ی live
         env:
           TUNNEL_URL: ${{ steps.tunnel.outputs.url }}
           TOKEN: ${{ github.token }}
         run: |
           set -e
           cd "$RUNNER_TEMP"
+          rm -rf live-branch
           git clone -q "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" live-branch
           cd live-branch
           git checkout -q --orphan live
           git rm -q -rf . || true
           printf '%s\n' "$TUNNEL_URL" > url.txt
-          git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit --allow-empty -qm "live url"
+          cp "$GITHUB_WORKSPACE/probe.txt" ./probe.txt 2>/dev/null || true
+          git add url.txt probe.txt
+          git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit --allow-empty -qm "live url and probe result"
           git push -q -f origin live
-          echo "url.txt در شاخه‌ی live به‌روزرسانی شد"
+          echo "شاخه‌ی live به‌روزرسانی شد"
 
       - name: ساخت صفحه‌ی هدایت GitHub Pages
         env:

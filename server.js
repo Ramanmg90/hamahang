@@ -184,8 +184,10 @@ async function handle(req, res) {
   if (!member) return send(res, 401, { error: 'دوباره وارد اتاق شوید' });
 
   if (req.method === 'GET' && action === 'events') {
-    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform',
-      'X-Accel-Buffering': 'no' });
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform',
+      'X-Accel-Buffering': 'no', 'Connection': 'keep-alive' });
+    res.flushHeaders();
+    res.socket?.setNoDelay?.(true); // ارسال فوری رویدادها؛ بدون تجمیع در بافر Nagle
     room.clients.set(res, token);
     clearTimeout(room.ttl);
     broadcast(room);
