@@ -1,0 +1,176 @@
+name: live-test
+
+# اجرای دستی از تب Actions:
+# سرور هم‌آهنگ روی رانر گیت‌هاب بالا می‌آید، با Cloudflare Tunnel یک لینک HTTPS موقت می‌گیرد،
+# لینک در شاخه‌ی live (فایل url.txt) و یک صفحه‌ی هدایت روی GitHub Pages منتشر می‌شود
+# و تا پایان بازه‌ی زمانی انتخاب‌شده روشن می‌ماند.
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "مدت روشن‌ماندن سرور به دقیقه (پیش‌فرض ۳۰۰، حداکثر ۳۵۰)"
+        required: false
+        default: "300"
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+# اگر اجرای تازه‌ای بزنید، اجرای قبلی (و تونلش) خودکار لغو می‌شود
+concurrency:
+  group: hamahang-live
+  cancel-in-progress: true
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: دریافت کد
+        uses: actions/checkout@v4
+
+      - name: نصب Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: اجرای سرور هم‌آهنگ
+        run: |
+          PORT=3000 nohup node server.js > server.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/api/time >/dev/null 2>&1; then
+              echo "سرور بالا آمد"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "سرور بالا نیامد:"
+          cat server.log
+          exit 1
+
+      - name: نصب cloudflared
+        run: |
+          curl -fsSL -o cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          chmod +x cloudflared
+          ./cloudflared --version
+
+      - name: ساخت تونل عمومی
+        id: tunnel
+        env:
+          MINUTES: ${{ inputs.minutes }}
+        run: |
+          nohup ./cloudflared tunnel --url http://127.0.0.1:3000 --no-autoupdate > cf.log 2>&1 &
+          URL=""
+          for i in $(seq 1 90); do
+            URL="$( { grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' cf.log || true; } | head -n1 )"
+            if [ -n "$URL" ]; then
+              break
+            fi
+            sleep 1
+          done
+          if [ -z "$URL" ]; then
+            echo "::error::لینک تونل ساخته نشد"
+            cat cf.log
+            exit 1
+          fi
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+          {
+            echo "## 🎧 لینک زنده‌ی هم‌آهنگ"
+            echo ""
+            echo "$URL"
+            echo ""
+            echo "[باز کردن هم‌آهنگ]($URL)"
+            echo ""
+            echo "این لینک تا پایان همین اجرا (حدود ${MINUTES} دقیقه) فعال است. برای دریافت لینک تازه، یک Run جدید بزنید."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: انتشار لینک در شاخه‌ی live
+        env:
+          TUNNEL_URL: ${{ steps.tunnel.outputs.url }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          cd "$RUNNER_TEMP"
+          git clone -q "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" live-branch
+          cd live-branch
+          git checkout -q --orphan live
+          git rm -q -rf . || true
+          printf '%s\n' "$TUNNEL_URL" > url.txt
+          git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit --allow-empty -qm "live url"
+          git push -q -f origin live
+          echo "url.txt در شاخه‌ی live به‌روزرسانی شد"
+
+      - name: ساخت صفحه‌ی هدایت GitHub Pages
+        env:
+          TUNNEL_URL: ${{ steps.tunnel.outputs.url }}
+        run: |
+          mkdir -p site
+          cat > site/index.html <<EOF
+          <!doctype html>
+          <html lang="fa" dir="rtl">
+          <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>هم‌آهنگ | سرور زنده</title>
+          <meta http-equiv="refresh" content="1; url=$TUNNEL_URL">
+          <style>
+          body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0f1020;color:#eef0ff;font-family:Tahoma,system-ui,sans-serif;text-align:center;padding:24px}
+          a{color:#ffb454;word-break:break-all}
+          .box{max-width:560px}
+          </style>
+          </head>
+          <body>
+          <main class="box">
+          <h1>🎧 هم‌آهنگ</h1>
+          <p>در حال انتقال به سرور تست زنده…</p>
+          <p>اگر به‌صورت خودکار منتقل نشدید، روی لینک زیر بزنید:</p>
+          <p><a href="$TUNNEL_URL">$TUNNEL_URL</a></p>
+          </main>
+          <script>location.replace("$TUNNEL_URL");</script>
+          </body>
+          </html>
+          EOF
+
+      - name: پیکربندی GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: آپلود صفحه‌ی Pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: انتشار روی GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: روشن نگه‌داشتن سرور و تونل
+        env:
+          MINUTES: ${{ inputs.minutes }}
+        run: |
+          MINS="${MINUTES:-300}"
+          case "$MINS" in
+            ''|*[!0-9]*) MINS=300 ;;
+          esac
+          if [ "$MINS" -gt 350 ]; then MINS=350; fi
+          echo "سرور و تونل به مدت $MINS دقیقه روشن می‌مانند."
+          END=$(( $(date +%s) + MINS * 60 ))
+          while [ "$(date +%s)" -lt "$END" ]; do
+            if ! pgrep -f 'node server.js' >/dev/null; then
+              echo "::error::فرایند سرور متوقف شد"
+              tail -n 80 server.log || true
+              exit 1
+            fi
+            if ! pgrep -f 'cloudflared tunnel' >/dev/null; then
+              echo "::error::فرایند تونل متوقف شد"
+              tail -n 80 cf.log || true
+              exit 1
+            fi
+            sleep 20
+          done
+          echo "بازه‌ی زمانی تمام شد؛ اجرا با موفقیت پایان می‌یابد."
