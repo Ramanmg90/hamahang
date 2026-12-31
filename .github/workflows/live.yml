@@ -95,30 +95,38 @@ jobs:
           TUNNEL_URL: ${{ steps.tunnel.outputs.url }}
         run: |
           set +e
-          echo "== local origin =="
-          LROOM=$(curl -fsS -X POST http://127.0.0.1:3000/api/rooms -H 'Content-Type: application/json' -d '{"name":"ci-local"}')
-          echo "$LROOM"
-          LRID=$(printf '%s' "$LROOM" | sed -E 's/.*"room":"([^"]+)".*/\1/')
-          LTOK=$(printf '%s' "$LROOM" | sed -E 's/.*"token":"([^"]+)".*/\1/')
-          curl -s -N --max-time 4 "http://127.0.0.1:3000/api/rooms/${LRID}/events?token=${LTOK}" -o /tmp/sse-local.txt -w "local http=%{http_code} size=%{size_download}\n"
-          echo "PROBE_LOCAL_BYTES=$(wc -c < /tmp/sse-local.txt)"
+          : > probe.txt
+          echo "checked_at=$(date -u +%FT%TZ)" >> probe.txt
+          echo "tunnel=$TUNNEL_URL" >> probe.txt
 
-          echo "== public tunnel =="
-          PROOM=$(curl -fsS -X POST "$TUNNEL_URL/api/rooms" -H 'Content-Type: application/json' -d '{"name":"ci-public"}')
-          echo "$PROOM"
-          PRID=$(printf '%s' "$PROOM" | sed -E 's/.*"room":"([^"]+)".*/\1/')
-          PTOK=$(printf '%s' "$PROOM" | sed -E 's/.*"token":"([^"]+)".*/\1/')
-          curl -s -N --max-time 12 "$TUNNEL_URL/api/rooms/${PRID}/events?token=${PTOK}" -o /tmp/sse-public.txt -w "public http=%{http_code} size=%{size_download}\n"
-          echo "PROBE_PUBLIC_BYTES=$(wc -c < /tmp/sse-public.txt)"
-          echo "--- public sample (first 500 bytes) ---"
-          head -c 500 /tmp/sse-public.txt
-          echo
-          {
-            echo "local_bytes=$(wc -c < /tmp/sse-local.txt)"
-            echo "public_bytes=$(wc -c < /tmp/sse-public.txt)"
-            echo "public_sample=$(head -c 300 /tmp/sse-public.txt | tr '\n' ' ')"
-            echo "checked_at=$(date -u +%FT%TZ)"
-          } > probe.txt
+          # آماده‌بودن مسیر عمومی
+          READY="no"
+          for i in $(seq 1 30); do
+            if curl -fsS -m 5 "$TUNNEL_URL/api/time" >/dev/null 2>&1; then READY="yes after ${i}s"; break; fi
+            sleep 1
+          done
+          echo "public_ready=$READY" >> probe.txt
+
+          probe_sse() {
+            LABEL="$1"; BASE="$2"; OUTFILE="$3"
+            ROOM=$(curl -sS -m 10 -X POST "$BASE/api/rooms" -H 'Content-Type: application/json' -d '{"name":"ci-probe"}' 2>>probe.txt)
+            echo "${LABEL}_room_response=$ROOM" >> probe.txt
+            RID=$(printf '%s' "$ROOM" | sed -E 's/.*"room":"([^"]+)".*/\1/')
+            TOK=$(printf '%s' "$ROOM" | sed -E 's/.*"token":"([^"]+)".*/\1/')
+            curl -sS -N -m 12 "$BASE/api/rooms/${RID}/events?token=${TOK}" -o "$OUTFILE" \
+              -w "${LABEL}_http=%{http_code} ${LABEL}_size=%{size_download} ${LABEL}_starttransfer=%{starttransfer_time}s ${LABEL}_total=%{time_total}s\n" >> probe.txt 2>&1
+            RC=$?
+            BYTES=$(wc -c < "$OUTFILE" 2>/dev/null || echo MISSING)
+            echo "${LABEL}_curl_exit=$RC ${LABEL}_bytes=$BYTES" >> probe.txt
+            echo "${LABEL}_sample=$(head -c 400 "$OUTFILE" 2>/dev/null | tr '\n' ' ')" >> probe.txt
+          }
+
+          probe_sse local  "http://127.0.0.1:3000" /tmp/sse-local.txt
+          probe_sse public "$TUNNEL_URL"            /tmp/sse-public.txt
+
+          echo "== cf.log tail ==" >> probe.txt
+          tail -n 25 cf.log >> probe.txt 2>&1
+          echo "---- probe.txt ----"
           cat probe.txt
           exit 0
 
