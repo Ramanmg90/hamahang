@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>هم‌آهنگ</title>
+<style>
+:root{--bg:#0f1020;--card:#1a1b33;--line:#2c2e52;--text:#eef0ff;--muted:#9a9dc4;--accent:#ffb454}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.8 Vazirmatn,Tahoma,system-ui,sans-serif}
+main{max-width:640px;margin:0 auto;padding:20px 14px 60px}
+h1{margin:8px 0 0;font-size:26px}h2{font-size:16px;margin:0 0 8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-top:14px}
+input[type=text]{width:100%;padding:11px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit;margin-bottom:10px}
+button{font:inherit;cursor:pointer;border:1px solid var(--line);background:#25274a;color:var(--text);border-radius:10px;padding:8px 14px}
+button.main{background:var(--accent);color:#1b1300;border:0;font-weight:bold}
+button:disabled{opacity:.4;cursor:default}
+.muted{color:var(--muted);font-size:13px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.ltr{direction:ltr}
+input[type=range]{width:100%;accent-color:var(--accent)}
+ul{list-style:none;margin:0;padding:0}
+li{display:flex;gap:8px;align-items:center;padding:8px;border-radius:10px}
+li.on{background:#2b2d55}
+li .info{flex:1;min-width:0;overflow-wrap:anywhere}
+.chip{background:#25274a;border-radius:99px;padding:2px 10px;font-size:13px}
+.drop{display:block;border:2px dashed var(--line);border-radius:12px;padding:18px;text-align:center;cursor:pointer}
+.drop.over{border-color:var(--accent)}
+[hidden]{display:none!important}
+#toast{position:fixed;bottom:16px;inset-inline:16px;background:#fff;color:#111;border-radius:10px;padding:10px;text-align:center}
+</style>
+</head>
+<body>
+<main>
+  <h1>🎧 هم‌آهنگ</h1>
+  <div class="muted">آهنگ بگذارید و با هم، در یک لحظه گوش بدهید.</div>
+
+  <section id="lobby" class="card">
+    <input id="name" type="text" maxlength="24" placeholder="اسم شما">
+    <div id="createBox">
+      <input id="roomName" type="text" maxlength="40" placeholder="اسم اتاق">
+      <label class="row muted"><input id="hostOnly" type="checkbox"> فقط من پخش را کنترل کنم (بعداً قابل تغییر است)</label>
+    </div>
+    <button id="enter" class="main">ساخت اتاق</button>
+  </section>
+
+  <div id="room" hidden>
+    <section class="card">
+      <div class="row" style="justify-content:space-between"><h2 id="title"></h2><button id="invite">کپی لینک دعوت</button></div>
+      <label id="openAllBox" class="row muted" hidden><input id="openAll" type="checkbox"> همه بتوانند پخش را کنترل کنند</label>
+      <div id="access" class="muted"></div>
+      <ul id="members"></ul>
+    </section>
+
+    <section class="card">
+      <div class="muted">در حال پخش</div>
+      <h2 id="now">—</h2>
+      <input id="seek" class="ltr" type="range" min="0" max="1" step="0.1" value="0" aria-label="موقعیت آهنگ">
+      <div class="row ltr" style="justify-content:space-between"><span id="cur">0:00</span><span id="dur">0:00</span></div>
+      <div class="row ltr" style="justify-content:center">
+        <button id="prev" aria-label="قبلی">⏮</button>
+        <button id="toggle" class="main" aria-label="پخش و توقف">▶</button>
+        <button id="next" aria-label="بعدی">⏭</button>
+      </div>
+      <button id="unlock" class="main" style="width:100%;margin-top:10px" hidden>🔊 برای شنیدن صدا بزنید</button>
+      <label class="muted">صدای من<input id="volume" class="ltr" type="range" min="0" max="1" step="0.05" value="1"></label>
+      <label class="muted">تنظیم تأخیر دستگاه من (بلوتوث): <span id="latVal">0</span> میلی‌ثانیه
+        <input id="latency" class="ltr" type="range" min="-500" max="500" step="10" value="0"></label>
+    </section>
+
+    <section class="card">
+      <label id="drop" class="drop">📤 آهنگ خودتان را اضافه کنید<br><span class="muted">بزنید یا فایل را اینجا بکشید</span>
+        <input id="file" type="file" accept="audio/*,.mp3,.m4a,.aac,.ogg,.opus,.wav,.flac" multiple hidden></label>
+      <div id="progress" class="muted"></div>
+    </section>
+
+    <section class="card"><h2>پلی‌لیست</h2><ul id="list"></ul></section>
+  </div>
+</main>
+<div id="toast" role="status" hidden></div>
+<audio id="audio" preload="auto"></audio>
+
+<script>
+'use strict';
+const $ = i => document.getElementById(i);
+const audio = $('audio');
+let roomId = new URLSearchParams(location.search).get('room');
+let me = null, state = null, offset = 0, loaded = null, dragging = false, toastTimer, wasAllowed = null;
+
+const store = (k, v) => { try { if (v === undefined) return JSON.parse(localStorage.getItem(k)); localStorage.setItem(k, JSON.stringify(v)); } catch { return null; } };
+const toast = m => { $('toast').textContent = m; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').hidden = true, 3500); };
+const fmt = s => { s = Math.max(0, Math.floor(s || 0)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+const api = (p, q = '') => `/api/rooms/${encodeURIComponent(roomId)}/${p}?token=${me.token}${q}`;
+
+async function post(url, body) {
+  try {
+    const r = await fetch(url, { method: 'POST', body: JSON.stringify(body) });
+    const d = await r.json();
+    if (!r.ok) { toast(d.error); return null; }
+    return d;
+  } catch { toast('ارتباط با سرور برقرار نشد'); return null; }
+}
+const control = (type, extra) => post(api('control'), { type, ...extra });
+
+// اختلاف ساعت این دستگاه با سرور: از چند نمونه، کم‌تأخیرترین انتخاب می‌شود
+async function syncClock() {
+  let best = Infinity;
+  for (let i = 0; i < 6; i++) {
+    try {
+      const a = Date.now();
+      const { t } = await (await fetch('/api/time', { cache: 'no-store' })).json();
+      const b = Date.now();
+      if (b - a < best) { best = b - a; offset = t - (a + b) / 2; }
+    } catch {}
+  }
+}
+const serverNow = () => Date.now() + offset;
+
+if (roomId) { $('createBox').hidden = true; $('enter').textContent = 'ورود به اتاق'; }
+$('name').value = store('name') || '';
+
+$('enter').onclick = async () => {
+  const name = $('name').value.trim();
+  if (!name) return toast('اسم خود را بنویسید');
+  store('name', name);
+  unlockAudio(); // باید همزمان با لمس کاربر باشد
+  const saved = roomId && store('room:' + roomId);
+  const d = saved || await post(roomId ? `/api/rooms/${encodeURIComponent(roomId)}/join` : '/api/rooms',
+    { name, roomName: $('roomName').value, hostOnly: $('hostOnly').checked });
+  if (!d) return;
+  me = d; roomId = d.room; store('room:' + roomId, d);
+  history.replaceState(null, '', '?room=' + roomId);
+  $('lobby').hidden = true; $('room').hidden = false;
+  await syncClock();
+  connect();
+  setInterval(tick, 500);
+  setInterval(syncClock, 60000);
+};
+
+function connect() {
+  const es = new EventSource(api('events'));
+  es.onmessage = e => { state = JSON.parse(e.data); render(); tick(); };
+  es.onerror = () => {
+    if (es.readyState !== EventSource.CLOSED) return toast('در حال اتصال دوباره…');
+    store('room:' + roomId, null); toast('اتاق بسته شده؛ صفحه را تازه کنید');
+  };
+}
+
+// مرورگرها فقط بعد از لمس کاربر اجازه‌ی پخش می‌دهند
+function unlockAudio() {
+  const rate = 8000, n = 800, b = new DataView(new ArrayBuffer(44 + n));
+  const w = (o, s) => [...s].forEach((c, i) => b.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF'); b.setUint32(4, 36 + n, true); w(8, 'WAVEfmt '); b.setUint32(16, 16, true);
+  b.setUint16(20, 1, true); b.setUint16(22, 1, true); b.setUint32(24, rate, true); b.setUint32(28, rate, true);
+  b.setUint16(32, 1, true); b.setUint16(34, 8, true); w(36, 'data'); b.setUint32(40, n, true);
+  for (let i = 0; i < n; i++) b.setUint8(44 + i, 128);
+  audio.src = URL.createObjectURL(new Blob([b.buffer], { type: 'audio/wav' }));
+  audio.play().catch(() => {});
+}
+$('unlock').onclick = () => { $('unlock').hidden = true; play(); };
+const play = () => audio.play().catch(e => { if (e.name === 'NotAllowedError') $('unlock').hidden = false; });
+
+const expected = () => state.playing
+  ? state.position + Math.max(0, serverNow() - state.startAt) / 1000 + Number($('latency').value) / 1000
+  : state.position;
+
+// قلب هماهنگی: اختلاف زیاد با پرش، اختلاف کم با کمی تند/کند کردن جبران می‌شود
+function tick() {
+  if (!state) return;
+  if (!state.current) { if (loaded) { audio.pause(); audio.removeAttribute('src'); loaded = null; } return; }
+  if (loaded !== state.current) { loaded = state.current; audio.src = api('track/' + loaded); }
+  const target = expected();
+  const shown = audio.duration || 0;
+  if (!dragging) { $('seek').value = target; $('cur').textContent = fmt(target); }
+  if (shown) { $('seek').max = shown; $('dur').textContent = fmt(shown); }
+  if (!state.playing || serverNow() < state.startAt) {
+    audio.pause();
+    if (Math.abs(audio.currentTime - state.position) > 0.05) audio.currentTime = state.position;
+    if (state.playing) { const id = state.current; clearTimeout(tick.t); tick.t = setTimeout(() => { if (state.current === id) tick(); }, state.startAt - serverNow()); }
+    return;
+  }
+  if (shown && target >= shown) return;
+  const drift = audio.currentTime - target;
+  if (audio.paused) { audio.currentTime = target; play(); }
+  else if (Math.abs(drift) > 0.3 && !audio.seeking) audio.currentTime = target;
+  else audio.playbackRate = Math.abs(drift) > 0.05 ? (drift > 0 ? 0.97 : 1.03) : 1;
+}
+audio.addEventListener('ended', () => { if (state && loaded === state.current) control('ended', { trackId: loaded }); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && me) syncClock().then(tick); });
+
+function el(tag, text, cls) { const e = document.createElement(tag); e.textContent = text; if (cls) e.className = cls; return e; }
+function render() {
+  const host = state.members.some(m => m.id === me.memberId && m.host);
+  const mine = state.members.find(m => m.id === me.memberId);
+  const can = !!mine && mine.can;
+  if (mine && wasAllowed !== null && wasAllowed !== can) toast(can ? 'حالا می‌توانید پخش را کنترل کنید' : 'دسترسی کنترل شما برداشته شد');
+  if (mine) wasAllowed = can;
+  $('openAllBox').hidden = !host; $('openAll').checked = !state.hostOnly;
+  $('access').textContent = host ? '' : can ? '🎛 شما دسترسی کنترل دارید' : '🔒 کنترل پخش با مدیر اتاق است';
+  $('title').textContent = state.name;
+  $('members').replaceChildren(...state.members.map(m => {
+    const li = el('li', '');
+    li.append(el('div', `${m.host ? '👑 ' : m.can ? '🎛 ' : ''}${m.name}${m.id === me.memberId ? ' (شما)' : ''}`, 'info'));
+    if (host && !m.host) {
+      if (state.hostOnly) {
+        const b = el('button', m.can ? 'گرفتن دسترسی' : 'دادن دسترسی');
+        b.onclick = () => control('permit', { memberId: m.id, allow: !m.can });
+        li.append(b);
+      } else li.append(el('span', 'دسترسی دارد', 'muted'));
+    }
+    return li;
+  }));
+  const cur = state.tracks.find(t => t.id === state.current);
+  $('now').textContent = cur ? cur.title : 'هنوز آهنگی نیست';
+  $('toggle').textContent = state.playing ? '⏸' : '▶';
+  for (const i of ['toggle', 'prev', 'next', 'seek']) $(i).disabled = !can || !cur;
+  $('list').replaceChildren(...state.tracks.map(t => {
+    const li = el('li', '', t.id === state.current ? 'on' : '');
+    const info = el('div', '', 'info');
+    info.append(el('div', t.title), el('div', `${t.by}${t.duration ? ' · ' + fmt(t.duration) : ''}`, 'muted'));
+    const b = el('button', '▶'); b.disabled = !can; b.onclick = () => control('select', { trackId: t.id });
+    li.append(b, info);
+    if (host || t.ownerId === me.memberId) {
+      const x = el('button', '✕'); x.title = 'حذف'; x.onclick = () => control('remove', { trackId: t.id }); li.append(x);
+    }
+    return li;
+  }));
+  if (!state.tracks.length) $('list').append(el('li', 'اولین آهنگ را شما بگذارید.', 'muted'));
+}
+
+$('openAll').onchange = () => control('openAll', { allow: $('openAll').checked });
+$('toggle').onclick = () => control(state.playing ? 'pause' : 'play');
+$('next').onclick = () => control('next');
+$('prev').onclick = () => control('prev');
+$('seek').oninput = () => { dragging = true; $('cur').textContent = fmt($('seek').value); };
+$('seek').onchange = () => { dragging = false; control('seek', { position: Number($('seek').value) }); };
+$('volume').oninput = () => audio.volume = $('volume').value;
+$('latency').value = store('latency') || 0; $('latVal').textContent = $('latency').value;
+$('latency').oninput = () => { $('latVal').textContent = $('latency').value; store('latency', $('latency').value); tick(); };
+$('invite').onclick = async () => {
+  try { await navigator.clipboard.writeText(location.href); toast('لینک کپی شد'); }
+  catch { prompt('این لینک را بفرستید:', location.href); }
+};
+
+const durationOf = file => new Promise(done => {
+  const a = new Audio(), u = URL.createObjectURL(file);
+  const end = v => { URL.revokeObjectURL(u); done(Number.isFinite(v) ? v : 0); };
+  a.onloadedmetadata = () => end(a.duration); a.onerror = () => end(0);
+  setTimeout(() => done(0), 5000); a.src = u;
+});
+async function uploadAll(files) {
+  for (const f of files) {
+    const q = `&name=${encodeURIComponent(f.name)}&duration=${await durationOf(f)}`;
+    await new Promise(done => { // XHR برای نمایش درصد پیشرفت
+      const x = new XMLHttpRequest();
+      x.open('POST', api('upload', q));
+      x.upload.onprogress = e => $('progress').textContent = `${f.name}: ${Math.round(e.loaded / e.total * 100)}%`;
+      x.onload = () => { if (x.status !== 200) { let m; try { m = JSON.parse(x.responseText).error; } catch {} toast(m || 'آپلود ناموفق بود (حجم فایل را بررسی کنید)'); } done(); };
+      x.onerror = () => { toast('آپلود قطع شد'); done(); };
+      x.send(f);
+    });
+  }
+  $('progress').textContent = ''; $('file').value = '';
+}
+$('file').onchange = () => uploadAll([...$('file').files]);
+$('drop').ondragover = e => { e.preventDefault(); $('drop').classList.add('over'); };
+$('drop').ondragleave = () => $('drop').classList.remove('over');
+$('drop').ondrop = e => { e.preventDefault(); $('drop').classList.remove('over'); uploadAll([...e.dataTransfer.files]); };
+</script>
+</body>
+</html>
