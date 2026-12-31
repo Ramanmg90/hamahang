@@ -154,11 +154,12 @@ async function handle(req, res) {
   }
   if (url.pathname === '/api/time') return send(res, 200, { t: Date.now() });
 
-  // موقت برای عیب‌یابی تونل/پراکسی: هر نیم ثانیه یک رویداد SSE
+  // موقت برای عیب‌یابی تونل/پراکسی: یک پد بزرگ اولیه و سپس رویداد هر نیم ثانیه
   if (url.pathname === '/api/debug-sse') {
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store',
       'X-Accel-Buffering': 'no' });
     res.flushHeaders?.();
+    try { res.write(': ' + 'x'.repeat(16384) + '\n\n'); } catch {}
     let n = 0;
     const t = setInterval(() => {
       try { res.write(`data: {"n":${n++},"t":${Date.now()}}\n\n`); } catch {}
