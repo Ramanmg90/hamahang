@@ -8,7 +8,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: "بررسی سه تونل با یک سرور SSE سالم"
+      - name: "بررسی bore و pinggy برای عبور SSE"
         run: |
           set +e
 
@@ -24,62 +24,60 @@ jobs:
                 if (n++ > 40) { clearInterval(t); try { res.end(); } catch {} }
               }, 500);
               req.on('close', () => clearInterval(t));
-            } else {
-              res.end('ok');
-            }
-          }).listen(3000, '127.0.0.1', () => console.log('good-sse on 3000'));
+            } else { res.end('ok'); }
+          }).listen(3000, '127.0.0.1');
           EOF
           nohup node sse-good.js > good.log 2>&1 &
           sleep 1
           echo "local sse bytes: $(curl -s -N -m 2 http://127.0.0.1:3000/sse | wc -c)"
 
-          curl -fsSL -o cf https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
-          chmod +x cf
+          # ---- bore (TCP خام، بدون بافر) ----
+          curl -fsSL -o bore.tar.gz https://github.com/ekzhang/bore/releases/download/v0.6.0/bore-v0.6.0-x86_64-unknown-linux-musl.tar.gz
+          tar xzf bore.tar.gz
+          chmod +x bore
+          nohup ./bore local 3000 --to bore.pub > bore.log 2>&1 &
 
-          # --- تونل ۱: cloudflared ---
-          nohup ./cf tunnel --protocol http2 --url http://127.0.0.1:3000 --no-autoupdate > cf.log 2>&1 &
-          # --- تونل ۲: localhost.run ---
-          nohup ssh -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 -R 80:localhost:3000 nokey@localhost.run > lhr.log 2>&1 &
-          # --- تونل ۳: pinggy ---
+          # ---- pinggy (SSH -> HTTPS) ----
           nohup ssh -p 443 -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 -R0:localhost:3000 a.pinggy.io > pg.log 2>&1 &
 
-          U_CF=""; U_LHR=""; U_PG=""
-          for i in $(seq 1 120); do
-            [ -z "$U_CF" ]  && U_CF="$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' cf.log | head -n1)"
-            [ -z "$U_LHR" ] && U_LHR="$(grep -Eo 'https://[a-zA-Z0-9-]+\.lhr\.(life|rocks)' lhr.log | head -n1)"
-            [ -z "$U_PG" ]  && U_PG="$(grep -Eo 'https://[a-zA-Z0-9.-]+\.pinggy\.link' pg.log | head -n1)"
-            if [ -n "$U_CF" ] && [ -n "$U_LHR" ] && [ -n "$U_PG" ]; then break; fi
+          BORE_PORT=""
+          PG_URL=""
+          for i in $(seq 1 90); do
+            if [ -z "$BORE_PORT" ]; then
+              BORE_PORT="$(grep -Eo 'bore\.pub:[0-9]+' bore.log | head -n1 | grep -Eo '[0-9]+$')"
+              [ -z "$BORE_PORT" ] && BORE_PORT="$(grep -Eo 'remote_port=[0-9]+' bore.log | head -n1 | grep -Eo '[0-9]+$')"
+            fi
+            [ -z "$PG_URL" ] && PG_URL="$(grep -Eo 'https://[a-zA-Z0-9._-]+\.(pinggy\.link|pinggy\.net)' pg.log | head -n1)"
+            if [ -n "$BORE_PORT" ] && [ -n "$PG_URL" ]; then break; fi
             sleep 1
           done
-          echo "CF_URL=$U_CF"
-          echo "LHR_URL=$U_LHR"
-          echo "PG_URL=$U_PG"
-          echo "----- lhr.log -----"; tail -25 lhr.log
-          echo "----- pg.log -----"; tail -25 pg.log
+          echo "BORE_PORT=$BORE_PORT"
+          echo "BORE_URL=http://bore.pub:${BORE_PORT}"
+          echo "PG_URL=$PG_URL"
+          echo "----- bore.log -----"; cat bore.log
+          echo "----- pg urls -----"; grep -Eo 'https://[^ ]*pinggy[^ ]*' pg.log | sort -u
 
-          wait_ready() {
+          wait_http() {
             local U="$1"
-            for i in $(seq 1 40); do
+            for i in $(seq 1 30); do
               if curl -fsS -m 5 "$U/" >/dev/null 2>&1; then echo "ready after ${i}s"; return 0; fi
               sleep 1
             done
             echo "NOT-READY"; return 1
           }
 
-          probe() {
-            local NAME="$1" U="$2"
-            echo "===== $NAME : $U ====="
-            [ -z "$U" ] && { echo "$NAME no-url"; return; }
-            wait_ready "$U"
-            curl -sS -N -m 8 "$U/sse" -o "/tmp/$NAME.out" \
-              -w "$NAME result http=%{http_code} size=%{size_download} ver=%{http_version} start=%{time_starttransfer}\n" 2>&1
-            echo "$NAME file_bytes=$(wc -c < /tmp/$NAME.out 2>/dev/null || echo MISSING)"
-            echo "$NAME sample=$(head -c 200 /tmp/$NAME.out 2>/dev/null | tr '\n' ' ')"
-          }
+          echo "===== bore probe ====="
+          if [ -n "$BORE_PORT" ]; then
+            B="http://bore.pub:${BORE_PORT}"
+            wait_http "$B"
+            curl -sS -N -m 8 "$B/sse" -o /tmp/bore.out -w "bore http=%{http_code} size=%{size_download} start=%{time_starttransfer}\n" 2>&1
+            echo "bore bytes=$(wc -c < /tmp/bore.out 2>/dev/null) sample=$(head -c 200 /tmp/bore.out 2>/dev/null | tr '\n' ' ')"
+          fi
 
-          probe cloudflare "$U_CF"
-          probe localhostrun "$U_LHR"
-          probe pinggy "$U_PG"
-
-          echo "===== cf errors ====="; grep -iE 'error|fail|buffer|reset' cf.log | tail -10
-          echo "DONE-DIAG"
+          echo "===== pinggy probe ====="
+          if [ -n "$PG_URL" ]; then
+            wait_http "$PG_URL"
+            curl -sS -N -m 8 "$PG_URL/sse" -o /tmp/pg.out -w "pinggy http=%{http_code} size=%{size_download} start=%{time_starttransfer}\n" 2>&1
+            echo "pinggy bytes=$(wc -c < /tmp/pg.out 2>/dev/null) sample=$(head -c 200 /tmp/pg.out 2>/dev/null | tr '\n' ' ')"
+          fi
+          echo DONE-DIAG
