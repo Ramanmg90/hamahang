@@ -98,23 +98,47 @@ jobs:
           : > probe.txt
           echo "checked_at=$(date -u +%FT%TZ)" >> probe.txt
           echo "tunnel=$TUNNEL_URL" >> probe.txt
+          HOST=$(printf '%s' "$TUNNEL_URL" | sed -E 's#^https?://([^/:]+).*#\1#')
+          echo "host=$HOST" >> probe.txt
 
-          # آماده‌بودن مسیر عمومی
+          # دورزدن مشکل DNS احتمالی رانر: گرفتن IP از DoH و pin کردن با --resolve
+          IP=""
+          for DOH in "https://cloudflare-dns.com/dns-query?name=${HOST}&type=A" "https://dns.google/resolve?name=${HOST}&type=A"; do
+            RESP=$(curl -sS -m 10 -H 'accept: application/dns-json' "$DOH" 2>>probe.txt || true)
+            echo "doh=$DOH resp=$(printf '%s' "$RESP" | head -c 300)" >> probe.txt
+            IP=$(printf '%s' "$RESP" | python3 -c 'import sys,json
+          try:
+            d=json.load(sys.stdin); a=[x["data"] for x in d.get("Answer",[]) if x.get("type")==1]; print(a[0] if a else "")
+          except Exception:
+            print("")' 2>/dev/null)
+            [ -n "$IP" ] && break
+          done
+          echo "pinned_ip=$IP" >> probe.txt
+          PIN=()
+          if [ -n "$IP" ]; then PIN=(--resolve "${HOST}:443:${IP}"); fi
+
           READY="no"
-          for i in $(seq 1 30); do
-            if curl -fsS -m 5 "$TUNNEL_URL/api/time" >/dev/null 2>&1; then READY="yes after ${i}s"; break; fi
+          for i in $(seq 1 20); do
+            if curl -fsS -m 5 "${PIN[@]}" "$TUNNEL_URL/api/time" >/dev/null 2>&1; then READY="yes after ${i}s"; break; fi
             sleep 1
           done
           echo "public_ready=$READY" >> probe.txt
 
+          # جریان سریع (هر ۵۰۰ms) برای تشخیص بافرینگ در کل مسیر تونل
+          curl -sS -N -m 6 "${PIN[@]}" "$TUNNEL_URL/api/debug-sse" -o /tmp/dbg-public.txt \
+            -w "debug_public http=%{http_code} size=%{size_download} total=%{time_total}s\n" >> probe.txt 2>&1
+          echo "debug_public_bytes=$(wc -c < /tmp/dbg-public.txt 2>/dev/null || echo MISSING)" >> probe.txt
+          echo "debug_public_sample=$(head -c 300 /tmp/dbg-public.txt 2>/dev/null | tr '\n' ' ')" >> probe.txt
+
           probe_sse() {
-            LABEL="$1"; BASE="$2"; OUTFILE="$3"
-            ROOM=$(curl -sS -m 10 -X POST "$BASE/api/rooms" -H 'Content-Type: application/json' -d '{"name":"ci-probe"}' 2>>probe.txt)
+            LABEL="$1"; BASE="$2"; OUTFILE="$3"; shift 3
+            EXTRA=("$@")
+            ROOM=$(curl -sS -m 10 "${EXTRA[@]}" -X POST "$BASE/api/rooms" -H 'Content-Type: application/json' -d '{"name":"ci-probe"}' 2>>probe.txt)
             echo "${LABEL}_room_response=$ROOM" >> probe.txt
             RID=$(printf '%s' "$ROOM" | sed -E 's/.*"room":"([^"]+)".*/\1/')
             TOK=$(printf '%s' "$ROOM" | sed -E 's/.*"token":"([^"]+)".*/\1/')
-            curl -sS -N -m 12 "$BASE/api/rooms/${RID}/events?token=${TOK}" -o "$OUTFILE" \
-              -w "${LABEL}_http=%{http_code} ${LABEL}_size=%{size_download} ${LABEL}_starttransfer=%{starttransfer_time}s ${LABEL}_total=%{time_total}s\n" >> probe.txt 2>&1
+            curl -sS -N -m 10 "${EXTRA[@]}" "$BASE/api/rooms/${RID}/events?token=${TOK}" -o "$OUTFILE" \
+              -w "${LABEL}_http=%{http_code} ${LABEL}_size=%{size_download} ${LABEL}_total=%{time_total}s\n" >> probe.txt 2>&1
             RC=$?
             BYTES=$(wc -c < "$OUTFILE" 2>/dev/null || echo MISSING)
             echo "${LABEL}_curl_exit=$RC ${LABEL}_bytes=$BYTES" >> probe.txt
@@ -122,10 +146,10 @@ jobs:
           }
 
           probe_sse local  "http://127.0.0.1:3000" /tmp/sse-local.txt
-          probe_sse public "$TUNNEL_URL"            /tmp/sse-public.txt
+          probe_sse public "$TUNNEL_URL" /tmp/sse-public.txt "${PIN[@]}"
 
           echo "== cf.log tail ==" >> probe.txt
-          tail -n 25 cf.log >> probe.txt 2>&1
+          tail -n 20 cf.log >> probe.txt 2>&1
           echo "---- probe.txt ----"
           cat probe.txt
           exit 0

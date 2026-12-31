@@ -154,6 +154,20 @@ async function handle(req, res) {
   }
   if (url.pathname === '/api/time') return send(res, 200, { t: Date.now() });
 
+  // موقت برای عیب‌یابی تونل/پراکسی: هر نیم ثانیه یک رویداد SSE
+  if (url.pathname === '/api/debug-sse') {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store',
+      'X-Accel-Buffering': 'no' });
+    res.flushHeaders?.();
+    let n = 0;
+    const t = setInterval(() => {
+      try { res.write(`data: {"n":${n++},"t":${Date.now()}}\n\n`); } catch {}
+      if (n > 40) { clearInterval(t); try { res.end(); } catch {} }
+    }, 500);
+    req.on('close', () => clearInterval(t));
+    return;
+  }
+
   if (req.method === 'POST' && url.pathname === '/api/rooms') {
     const b = await readJson(req);
     if (rooms.size >= MAX_ROOMS) return send(res, 503, { error: 'ظرفیت سرور پر است' });
