@@ -8,16 +8,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: "تشخیص تونل و SSE (سرور سالم + هم‌آهنگ)"
+      - name: "بررسی سه تونل با یک سرور SSE سالم"
         run: |
           set +e
-          # سرور مینیمال و شناخته‌شده‌ی SSE روی 3000
+
           cat > sse-good.js <<'EOF'
           const http = require('http');
           http.createServer((req, res) => {
@@ -26,57 +20,66 @@ jobs:
               res.write(': connected\n\n');
               let n = 0;
               const t = setInterval(() => {
-                res.write(`data: ${n++} ${'x'.repeat(200)}\n\n`);
-                if (n > 30) { clearInterval(t); try { res.end(); } catch {} }
-              }, 300);
+                res.write(`data: hello-${n}\n\n`);
+                if (n++ > 40) { clearInterval(t); try { res.end(); } catch {} }
+              }, 500);
               req.on('close', () => clearInterval(t));
-            } else { res.end('ok'); }
+            } else {
+              res.end('ok');
+            }
           }).listen(3000, '127.0.0.1', () => console.log('good-sse on 3000'));
           EOF
           nohup node sse-good.js > good.log 2>&1 &
-
-          # سرور واقعی هم‌آهنگ روی 3001
-          PORT=3001 nohup node server.js > app.log 2>&1 &
-          sleep 2
-          echo "== local sanity =="
-          curl -s -N -m 2 http://127.0.0.1:3000/sse | head -c 120; echo
-          curl -s -m 3 http://127.0.0.1:3001/api/time; echo
+          sleep 1
+          echo "local sse bytes: $(curl -s -N -m 2 http://127.0.0.1:3000/sse | wc -c)"
 
           curl -fsSL -o cf https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
           chmod +x cf
 
-          nohup ./cf tunnel --protocol http2 --url http://127.0.0.1:3000 --no-autoupdate > cf0.log 2>&1 &
-          nohup ./cf tunnel --protocol http2 --url http://127.0.0.1:3001 --no-autoupdate > cf1.log 2>&1 &
+          # --- تونل ۱: cloudflared ---
+          nohup ./cf tunnel --protocol http2 --url http://127.0.0.1:3000 --no-autoupdate > cf.log 2>&1 &
+          # --- تونل ۲: localhost.run ---
+          nohup ssh -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 -R 80:localhost:3000 nokey@localhost.run > lhr.log 2>&1 &
+          # --- تونل ۳: pinggy ---
+          nohup ssh -p 443 -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 -R0:localhost:3000 a.pinggy.io > pg.log 2>&1 &
 
-          U0=""; U1=""
-          for i in $(seq 1 90); do
-            [ -z "$U0" ] && U0="$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' cf0.log | head -n1)"
-            [ -z "$U1" ] && U1="$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' cf1.log | head -n1)"
-            [ -n "$U0" ] && [ -n "$U1" ] && break
+          U_CF=""; U_LHR=""; U_PG=""
+          for i in $(seq 1 120); do
+            [ -z "$U_CF" ]  && U_CF="$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' cf.log | head -n1)"
+            [ -z "$U_LHR" ] && U_LHR="$(grep -Eo 'https://[a-zA-Z0-9-]+\.lhr\.(life|rocks)' lhr.log | head -n1)"
+            [ -z "$U_PG" ]  && U_PG="$(grep -Eo 'https://[a-zA-Z0-9.-]+\.pinggy\.link' pg.log | head -n1)"
+            if [ -n "$U_CF" ] && [ -n "$U_LHR" ] && [ -n "$U_PG" ]; then break; fi
             sleep 1
           done
-          echo "GOOD_URL=$U0"
-          echo "APP_URL=$U1"
-          sleep 4
+          echo "CF_URL=$U_CF"
+          echo "LHR_URL=$U_LHR"
+          echo "PG_URL=$U_PG"
+          echo "----- lhr.log -----"; tail -25 lhr.log
+          echo "----- pg.log -----"; tail -25 pg.log
 
-          probe() {
-            LABEL="$1"; BASE="$2"; P="$3"
-            curl -sS -N -m 8 "$BASE$P" -o "/tmp/$LABEL.out" \
-              -w "$LABEL http=%{http_code} size=%{size_download} ver=%{http_version} start=%{time_starttransfer}\n" || true
-            echo "$LABEL bytes=$(wc -c < /tmp/$LABEL.out 2>/dev/null) sample=$(head -c 220 /tmp/$LABEL.out 2>/dev/null | tr '\n' ' ')"
+          wait_ready() {
+            local U="$1"
+            for i in $(seq 1 40); do
+              if curl -fsS -m 5 "$U/" >/dev/null 2>&1; then echo "ready after ${i}s"; return 0; fi
+              sleep 1
+            done
+            echo "NOT-READY"; return 1
           }
 
-          echo "== public probes =="
-          probe good "$U0" /sse
-          probe debug "$U1" /api/debug-sse
+          probe() {
+            local NAME="$1" U="$2"
+            echo "===== $NAME : $U ====="
+            [ -z "$U" ] && { echo "$NAME no-url"; return; }
+            wait_ready "$U"
+            curl -sS -N -m 8 "$U/sse" -o "/tmp/$NAME.out" \
+              -w "$NAME result http=%{http_code} size=%{size_download} ver=%{http_version} start=%{time_starttransfer}\n" 2>&1
+            echo "$NAME file_bytes=$(wc -c < /tmp/$NAME.out 2>/dev/null || echo MISSING)"
+            echo "$NAME sample=$(head -c 200 /tmp/$NAME.out 2>/dev/null | tr '\n' ' ')"
+          }
 
-          ROOM=$(curl -sS -m 10 -X POST "$U1/api/rooms" -H 'Content-Type: application/json' -d '{"name":"diag"}')
-          echo "app room: $ROOM"
-          RID=$(printf '%s' "$ROOM" | sed -E 's/.*"room":"([^"]+)".*/\1/')
-          TOK=$(printf '%s' "$ROOM" | sed -E 's/.*"token":"([^"]+)".*/\1/')
-          curl -sS -N -m 8 "$U1/api/rooms/$RID/events?token=$TOK" -o /tmp/ev.out -w "events http=%{http_code} size=%{size_download}\n" || true
-          echo "events bytes=$(wc -c < /tmp/ev.out) sample=$(head -c 220 /tmp/ev.out | tr '\n' ' ')"
+          probe cloudflare "$U_CF"
+          probe localhostrun "$U_LHR"
+          probe pinggy "$U_PG"
 
-          echo "== cf0 errors/tail =="; grep -iE 'error|warn|fail|buffer|reset|eof' cf0.log | tail -20; tail -5 cf0.log
-          echo "== cf1 errors/tail =="; grep -iE 'error|warn|fail|buffer|reset|eof' cf1.log | tail -20; tail -5 cf1.log
-          echo "== app log =="; tail -20 app.log
+          echo "===== cf errors ====="; grep -iE 'error|fail|buffer|reset' cf.log | tail -10
+          echo "DONE-DIAG"
